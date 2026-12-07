@@ -1,0 +1,152 @@
+openapi: "3.1.0"
+info:
+  title: Databricks Runtime API
+  description: |
+    Runs parameterised SQL on a Databricks SQL warehouse and starts and reads job runs. The operator binds the workspace and the token; the platform sends each call and the extension never holds it.
+    Statement results are returned inline, held to 262144 bytes of result data by the request; `truncated` says rows were left out. Narrow a large query with `LIMIT`, `OFFSET` or `row_limit`.
+    Every route needs the project role PROJECT_ADMIN. Errors have the form `{ "error": { "code", "message", "context" } }`.
+  version: "1.1.0"
+  contact: { name: Kilimanjaro, url: https://kilimanjaro.dev }
+
+servers:
+  - url: "https://{orgSlug}.{apiHost}/@{projectSlug}/extensions/databricks-connector/v1"
+    description: Databricks runtime API (project-scoped)
+    variables:
+      orgSlug: { default: "my-org" }
+      apiHost: { default: "api-host" }
+      projectSlug: { default: "my-project" }
+
+paths:
+
+  /sql/statements:
+    post:
+      operationId: statements_execute
+      x-k9o-method: "statements.execute"
+      summary: Run a SQL statement
+      description: "Submits one statement. Values go as named parameters (`:name` in the statement)."
+      security: [{ operatorToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [statement, warehouse_id]
+              properties:
+                statement: { type: string, description: "SQL text" }
+                warehouse_id: { type: string, description: "SQL warehouse" }
+                catalog: { type: string, description: "Catalog" }
+                schema: { type: string, description: "Schema" }
+                parameters: { type: array, description: "`{ name, type, value }` entries" }
+                wait_timeout_seconds: { type: integer, description: "0, or 5 to 25; default 10" }
+                row_limit: { type: integer, description: "Most rows to return" }
+      responses:
+        "200":
+          description: "Fields: completed, statement_id, state, total_rows, total_bytes, columns, rows, truncated, error_code"
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+        default:
+          description: Error
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /sql/statements/{statement_id}:
+    get:
+      operationId: statements_get
+      x-k9o-method: "statements.get"
+      summary: Read a statement
+      description: "Reads the state and result of a statement."
+      security: [{ operatorToken: [] }]
+      parameters:
+        - { name: statement_id, in: path, required: true, schema: { type: string }, description: "statement_id" }
+      responses:
+        "200":
+          description: "Fields: completed, statement_id, state, total_rows, total_bytes, columns, rows, truncated, error_code"
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+        default:
+          description: Error
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    delete:
+      operationId: statements_cancel
+      x-k9o-method: "statements.cancel"
+      summary: Cancel a statement
+      description: "Asks Databricks to cancel a running statement."
+      security: [{ operatorToken: [] }]
+      parameters:
+        - { name: statement_id, in: path, required: true, schema: { type: string }, description: "statement_id" }
+      responses:
+        "200":
+          description: "Fields: cancel_requested"
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+        default:
+          description: Error
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /jobs/{job_id}/run:
+    post:
+      operationId: jobs_run
+      x-k9o-method: "jobs.run"
+      summary: Run a job
+      description: "Starts one run of a job."
+      security: [{ operatorToken: [] }]
+      parameters:
+        - { name: job_id, in: path, required: true, schema: { type: string }, description: "job_id" }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                job_parameters: { type: object, description: "Name to string value" }
+                idempotency_token: { type: string, description: "Repeats with the same token start one run" }
+      responses:
+        "200":
+          description: "Fields: run_id, number_in_job"
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+        default:
+          description: Error
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /jobs/runs/{run_id}:
+    get:
+      operationId: runs_get
+      x-k9o-method: "runs.get"
+      summary: Read a job run
+      description: "Reads the state of one run."
+      security: [{ operatorToken: [] }]
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: string }, description: "run_id" }
+      responses:
+        "200":
+          description: "Fields: run_id, state, result_state, start_time, end_time"
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+        default:
+          description: Error
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+components:
+  securitySchemes:
+    operatorToken: { type: http, scheme: bearer }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - DATABRICKS_VALIDATION_ERROR
+                - K9O_ACCESS_DENIED
+                - DATABRICKS_NOT_FOUND
+                - K9O_STATE_CONFLICT
+                - DATABRICKS_TOO_LARGE
+                - K9O_RATE_LIMITED
+                - DATABRICKS_AUTH_FAILED
+                - DATABRICKS_API_ERROR
+                - K9O_UPSTREAM_UNAVAILABLE
+                - DATABRICKS_RATE_LIMITED
+            message: { type: string }
+            context: { type: object, additionalProperties: true }
